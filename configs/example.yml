@@ -30,6 +30,17 @@ devices:
         #   logical_devices: ["LD0"]
         #   logical_nodes: ["MMXU1"]
 
+      # Report listener (-mode listen -device noja_recloser): one buffered RCB, every reported value stored with the
+      # device's time stamp. Taking the RCB writes its attributes on the device, hence allow_rcb_write. Check first,
+      # read-only, with -mode listen-check (exit 0 ok, 4 RCB in use by another client, 5 mismatch).
+      # listen:
+      #   rcb: "LD0/LLN0.BR.BRCB_Status"
+      #   expected_conf_rev: 1
+      #   allow_rcb_write: true
+      #   gi_interval: 1h
+      #   heartbeat: 30s
+      #   output: "local_events"
+
 # Where the rows go. Credentials come from the environment variables named here, loaded from the
 # -envPath dotenv file. The agent does not create tables: see sql/postgres_shadow.sql.
 storage:
@@ -45,3 +56,14 @@ storage:
         database_env: "PG_DATABASE"
         schema: "edge"
         table: "noja_recloser_shadow"
+    # Events of the report listener; table layout in sql/events.sql of github.com/atrabilis/relay-events.
+    # - name: "local_events"
+    #   type: "postgres_events"
+    #   postgres_events:
+    #     host_env: "PG_HOST"
+    #     port_env: "PG_PORT"
+    #     user_env: "PG_USER"
+    #     password_env: "PG_PASSWORD"
+    #     database_env: "PG_DATABASE"
+    #     schema: "edge"
+    #     table: "noja_recloser_events"

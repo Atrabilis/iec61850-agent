@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "mms_client_connection.h"
+#include "mms_json.h"
 
 static void usage(const char *prog)
 {
@@ -35,23 +36,6 @@ static void usage(const char *prog)
             "  -d  pause between reads in ms, to go easy on the device (default 20)\n"
             "  -f  functional constraints to read, e.g. ST,MX (default: all but CO; CO is never read)\n",
             prog);
-}
-
-static void json_string(FILE *out, const char *s)
-{
-    fputc('"', out);
-    for (; s && *s; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\') {
-            fputc('\\', out);
-            fputc(c, out);
-        } else if (c < 0x20) {
-            fprintf(out, "\\u%04x", c);
-        } else {
-            fputc(c, out);
-        }
-    }
-    fputc('"', out);
 }
 
 /* True if fc (e.g. "MX") appears in the comma-separated list. */
@@ -93,74 +77,6 @@ static size_t ied_prefix_len(LinkedList domains)
     return count > 1 ? len : 0;
 }
 
-/* Emit one MMS value, using its type specification for member names. */
-static void emit_value(FILE *out, MmsValue *v, MmsVariableSpecification *spec)
-{
-    char buf[512];
-    if (v == NULL) {
-        fputs("null", out);
-        return;
-    }
-    switch (MmsValue_getType(v)) {
-    case MMS_STRUCTURE: {
-        int n = MmsVariableSpecification_getSize(spec);
-        fputc('{', out);
-        for (int i = 0; i < n; i++) {
-            MmsVariableSpecification *child = MmsVariableSpecification_getChildSpecificationByIndex(spec, i);
-            if (i)
-                fputc(',', out);
-            json_string(out, MmsVariableSpecification_getName(child));
-            fputc(':', out);
-            emit_value(out, MmsValue_getElement(v, i), child);
-        }
-        fputc('}', out);
-        break;
-    }
-    case MMS_ARRAY: {
-        int n = MmsValue_getArraySize(v);
-        MmsVariableSpecification *el = MmsVariableSpecification_getArrayElementSpecification(spec);
-        fputc('[', out);
-        for (int i = 0; i < n; i++) {
-            if (i)
-                fputc(',', out);
-            emit_value(out, MmsValue_getElement(v, i), el);
-        }
-        fputc(']', out);
-        break;
-    }
-    case MMS_BOOLEAN:
-        fputs(MmsValue_getBoolean(v) ? "true" : "false", out);
-        break;
-    case MMS_INTEGER:
-        fprintf(out, "%" PRId64, MmsValue_toInt64(v));
-        break;
-    case MMS_UNSIGNED:
-        fprintf(out, "%" PRIu32, MmsValue_toUint32(v));
-        break;
-    case MMS_FLOAT: {
-        double d = MmsValue_toDouble(v);
-        if (isfinite(d))
-            fprintf(out, "%.9g", d);
-        else
-            fputs("null", out); /* JSON has no NaN/Inf */
-        break;
-    }
-    case MMS_UTC_TIME: {
-        uint64_t ms = MmsValue_getUtcTimeInMs(v);
-        time_t secs = (time_t)(ms / 1000);
-        struct tm tmv;
-        gmtime_r(&secs, &tmv);
-        strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tmv);
-        fprintf(out, "\"%s.%03" PRIu64 "Z\"", buf, ms % 1000);
-        break;
-    }
-    default:
-        /* Bit strings (quality, double-point positions), strings, octet strings, binary time. */
-        MmsValue_printToBuffer(v, buf, sizeof buf);
-        json_string(out, buf);
-    }
-}
-
 /* Read one item and print it as `"key":value`. Returns 0 on success. */
 static int read_item(MmsConnection con, const char *domain, const char *item, const char *key)
 {
@@ -171,7 +87,7 @@ static int read_item(MmsConnection con, const char *domain, const char *item, co
     putchar(':');
     int ok = spec && val;
     if (ok)
-        emit_value(stdout, val, spec);
+        json_value(stdout, val, spec, 0);
     else
         printf("{\"_error\":%d}", (int)err);
     if (val)
@@ -277,7 +193,7 @@ int main(int argc, char **argv)
         MmsValue *val = MmsConnection_readVariable(con, &err, domain, "LPHD1$DC$PhyNam");
         if (val) {
             printf(",\"nameplate\":");
-            emit_value(stdout, val, spec);
+            json_value(stdout, val, spec, 0);
             MmsValue_delete(val);
         }
         MmsVariableSpecification_destroy(spec);

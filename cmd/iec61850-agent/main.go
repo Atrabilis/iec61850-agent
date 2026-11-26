@@ -1,6 +1,11 @@
-// Command iec61850-agent reads IEC 61850 devices (through the iec61850-read reader) and writes one JSONB
-// row per configured group to PostgreSQL shadow tables. One run per invocation, like the other
-// polling collectors (a systemd timer or cron schedules it).
+// Command iec61850-agent collects data from IEC 61850 devices into PostgreSQL. Modes:
+//
+//	poll          (default) read each device once (iec61850-read) and write one JSONB row per group to shadow
+//	              tables; one run per invocation, scheduled by a systemd timer.
+//	listen        run continuously for one device (-device): take its buffered report control block through
+//	              iec61850-listen and store every reported value; restarts the listener after failures.
+//	listen-check  read-only: check that the device's RCB exists, is buffered, has the expected ConfRev and is not
+//	              enabled by another client; exit status as iec61850-listen (0 ok, 4 busy, 5 mismatch).
 package main
 
 import (
@@ -12,6 +17,10 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"syscall"
 	"time"
 
 	dotenv "github.com/joho/godotenv"
@@ -19,7 +28,11 @@ import (
 	"github.com/atrabilis/iec61850-agent/internal/bridge"
 	"github.com/atrabilis/iec61850-agent/internal/config"
 	"github.com/atrabilis/iec61850-agent/internal/payload"
+	"github.com/atrabilis/iec61850-agent/internal/rcblisten"
+	"github.com/atrabilis/iec61850-agent/storage"
 	"github.com/atrabilis/iec61850-agent/storage/postgres_shadow"
+	"github.com/atrabilis/relay-events/listen"
+	"github.com/atrabilis/relay-events/storage/postgres_events"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").
@@ -31,6 +44,9 @@ func main() {
 	interrogateOnly := flag.Bool("interrogateOnly", false, "Read the devices and print the rows as JSON, without writing to the outputs")
 	checkConfig := flag.Bool("checkConfig", false, "Validate the config file and exit")
 	showVersion := flag.Bool("version", false, "Print the version and exit")
+	mode := flag.String("mode", "poll", "poll, listen or listen-check")
+	deviceName := flag.String("device", "", "Device to listen to (-mode listen and listen-check)")
+	metricsFile := flag.String("metricsFile", "", "Prometheus textfile for the listener metrics (-mode listen)")
 	flag.Parse()
 
 	if *showVersion {
@@ -48,10 +64,98 @@ func main() {
 		fmt.Printf("config OK: %d device(s)\n", len(cfg.Devices))
 		return
 	}
+	switch *mode {
+	case "poll":
+	case "listen", "listen-check":
+		os.Exit(runListen(cfg, *mode, *deviceName, *envPath, *metricsFile))
+	default:
+		log.Fatalf("-mode %q: must be poll, listen or listen-check", *mode)
+	}
 	if err := dotenv.Load(*envPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Fatalf("env file %s: %v", *envPath, err)
 	}
 	os.Exit(run(cfg, *interrogateOnly))
+}
+
+// runListen runs -mode listen (until SIGTERM) or -mode listen-check (once) for one device.
+func runListen(cfg *config.File, mode, deviceName, envPath, metricsFile string) int {
+	if deviceName == "" {
+		log.Printf("-device is required with -mode %s", mode)
+		return 2
+	}
+	d, ok := cfg.FindDevice(deviceName)
+	if !ok || d.Listen == nil {
+		log.Printf("device %q has no listen block in the config", deviceName)
+		return 2
+	}
+	l := d.Listen
+	listenPath, err := bridge.ResolveHelper("iec61850-listen", cfg.Reader.ListenPath)
+	if err != nil {
+		log.Printf("listener iec61850-listen not found: %v", err)
+		return 1
+	}
+	gi, _ := l.GI()
+	hb, _ := l.HeartbeatInterval()
+
+	if mode == "listen-check" {
+		args := []string{"-h", d.Host, "-p", strconv.Itoa(d.Port), "-r", l.RCB}
+		if cfg.Reader.TimeoutMs > 0 {
+			args = append(args, "-t", strconv.Itoa(cfg.Reader.TimeoutMs))
+		}
+		if l.ExpectedConfRev != nil {
+			args = append(args, "-c", strconv.FormatInt(*l.ExpectedConfRev, 10))
+		}
+		cmd := exec.Command(listenPath, args...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		err := cmd.Run()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		if err != nil {
+			log.Printf("running %s: %v", listenPath, err)
+			return 1
+		}
+		return 0
+	}
+
+	if !l.AllowRCBWrite {
+		log.Printf("device %q: listen.allow_rcb_write is false; taking the RCB writes to the device, so -mode listen "+
+			"refuses to start (use -mode listen-check to only read)", d.Name)
+		return 2
+	}
+	if err := dotenv.Load(envPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("env file %s: %v", envPath, err)
+		return 1
+	}
+	out, _ := cfg.Storage.Find(l.Output)
+	_, pc, _ := out.Resolve()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	sink, err := postgres_events.New(ctx, out.Name, pc, cfg.Plant, d.Name, l.RCB)
+	if err != nil {
+		log.Printf("%v", err)
+		return 1
+	}
+	defer sink.Close()
+
+	log.Printf("listening to device %q (%s:%d), RCB %s, agent %s", d.Name, d.Host, d.Port, l.RCB, version)
+	src, watchdog, grace := rcblisten.Source(rcblisten.Options{
+		ListenPath: listenPath, Host: d.Host, Port: d.Port, RCB: l.RCB, ConfRev: l.ExpectedConfRev,
+		TimeoutMs: cfg.Reader.TimeoutMs, GIInterval: gi, Heartbeat: hb, Logf: log.Printf,
+	})
+	err = listen.Run(ctx, listen.Options{
+		Source: src, SourceName: l.RCB, Watchdog: watchdog, StopGrace: grace,
+		Logf:    log.Printf,
+		Metrics: listen.NewMetrics(metricsFile, d.Name, l.RCB),
+	}, sink)
+	if err != nil {
+		log.Printf("device %q: %v", d.Name, err)
+		return 1
+	}
+	log.Printf("device %q: stopped", d.Name)
+	return 0
 }
 
 // run reads every device and writes its rows; it returns 1 when any device or output failed, so the
@@ -74,10 +178,10 @@ func run(cfg *config.File, interrogateOnly bool) int {
 	var writers []*postgres_shadow.Writer
 	if !interrogateOnly {
 		for _, o := range cfg.Storage.Outputs {
-			if !o.IsEnabled() {
-				continue
+			kind, pc, _ := o.Resolve()
+			if !o.IsEnabled() || kind != storage.KindPostgresShadow {
+				continue // event outputs belong to -mode listen
 			}
-			_, pc, _ := o.Resolve()
 			w, err := postgres_shadow.New(ctx, o.Name, pc)
 			if err != nil {
 				log.Printf("output %q unavailable: %v", o.Name, err)
@@ -95,6 +199,9 @@ func run(cfg *config.File, interrogateOnly bool) int {
 	failed := false
 	for _, entry := range cfg.Devices {
 		d := entry.Device
+		if len(d.Groups) == 0 {
+			continue // listen-only device
+		}
 		delay := cfg.Reader.DelayMs
 		if delay == 0 {
 			delay = 20

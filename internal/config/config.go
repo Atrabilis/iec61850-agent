@@ -34,6 +34,8 @@ type Reader struct {
 	DelayMs int `yaml:"delay_ms,omitempty"`
 	// Whole-run limit for one device, as a Go duration (default 2m).
 	RunTimeout string `yaml:"run_timeout,omitempty"`
+	// Path to the iec61850-listen binary; empty means next to the agent binary, then $PATH.
+	ListenPath string `yaml:"listen_path,omitempty"`
 }
 
 // DeviceEntry is one item of `devices:`, written as `- device: {...}`.
@@ -46,7 +48,25 @@ type Device struct {
 	Name   string  `yaml:"name"`
 	Host   string  `yaml:"host"`
 	Port   int     `yaml:"port,omitempty"`
-	Groups []Group `yaml:"groups"`
+	Groups []Group `yaml:"groups"` // polling (-mode poll); may be empty when only listen is used
+	Listen *Listen `yaml:"listen,omitempty"`
+}
+
+// Listen configures the report listener (-mode listen) of a device: one buffered report control block.
+type Listen struct {
+	// Buffered RCB relative to the IED name, e.g. "LD0/LLN0.BR.BRCB_Status".
+	RCB string `yaml:"rcb"`
+	// Expected ConfRev of the RCB; if the device reports another one the listener stops (model changed).
+	ExpectedConfRev *int64 `yaml:"expected_conf_rev,omitempty"`
+	// Must be true for -mode listen: taking the RCB writes its attributes (OptFlds, TrgOps, EntryID, RptEna, GI)
+	// on the device. -mode listen-check only reads.
+	AllowRCBWrite bool `yaml:"allow_rcb_write"`
+	// General interrogation every interval while listening (Go duration, default 1h; "0s" = only at session start).
+	GIInterval string `yaml:"gi_interval,omitempty"`
+	// Link check and heartbeat line every interval (default 30s).
+	Heartbeat string `yaml:"heartbeat,omitempty"`
+	// Name of a storage output of type postgres_events.
+	Output string `yaml:"output"`
 }
 
 // Group selects part of the device model; each group becomes one shadow row per run (series_key = name).
@@ -111,8 +131,13 @@ func (f *File) Validate() error {
 		if d.Port < 0 || d.Port > 65535 {
 			return fmt.Errorf("device %q: port %d out of range", d.Name, d.Port)
 		}
-		if len(d.Groups) == 0 {
-			return fmt.Errorf("device %q: groups is empty", d.Name)
+		if len(d.Groups) == 0 && d.Listen == nil {
+			return fmt.Errorf("device %q: groups is empty and there is no listen block", d.Name)
+		}
+		if d.Listen != nil {
+			if err := f.validateListen(d); err != nil {
+				return err
+			}
 		}
 		groups := map[string]bool{}
 		for j := range d.Groups {
@@ -139,7 +164,77 @@ func (f *File) Validate() error {
 			}
 		}
 	}
-	return storage.Validate(f.Storage)
+	if err := storage.Validate(f.Storage); err != nil {
+		return err
+	}
+	for _, e := range f.Devices {
+		d := e.Device
+		if d.Listen == nil {
+			continue
+		}
+		o, ok := f.Storage.Find(d.Listen.Output)
+		if !ok {
+			return fmt.Errorf("device %q: listen.output %q is not a storage output", d.Name, d.Listen.Output)
+		}
+		if kind, _, _ := o.Resolve(); kind != storage.KindPostgresEvents {
+			return fmt.Errorf("device %q: listen.output %q must be of type %s", d.Name, d.Listen.Output, storage.KindPostgresEvents)
+		}
+	}
+	return nil
+}
+
+func (f *File) validateListen(d *Device) error {
+	l := d.Listen
+	if !strings.Contains(l.RCB, "/") || !strings.Contains(l.RCB, ".BR.") {
+		return fmt.Errorf("device %q: listen.rcb %q must be a buffered RCB like LD0/LLN0.BR.<name>", d.Name, l.RCB)
+	}
+	if l.Output == "" {
+		return fmt.Errorf("device %q: listen.output is empty", d.Name)
+	}
+	if l.ExpectedConfRev != nil && *l.ExpectedConfRev < 0 {
+		return fmt.Errorf("device %q: listen.expected_conf_rev must not be negative", d.Name)
+	}
+	if _, err := l.GI(); err != nil {
+		return fmt.Errorf("device %q: %w", d.Name, err)
+	}
+	if _, err := l.HeartbeatInterval(); err != nil {
+		return fmt.Errorf("device %q: %w", d.Name, err)
+	}
+	return nil
+}
+
+// GI is the general interrogation interval (default 1h, 0 = only at session start).
+func (l *Listen) GI() (time.Duration, error) {
+	if strings.TrimSpace(l.GIInterval) == "" {
+		return time.Hour, nil
+	}
+	d, err := time.ParseDuration(l.GIInterval)
+	if err != nil || d < 0 || (d > 0 && d < time.Second) {
+		return 0, fmt.Errorf("listen.gi_interval %q: must be 0 or at least 1s", l.GIInterval)
+	}
+	return d, nil
+}
+
+// HeartbeatInterval is the link check interval (default 30s, at least 1s).
+func (l *Listen) HeartbeatInterval() (time.Duration, error) {
+	if strings.TrimSpace(l.Heartbeat) == "" {
+		return 30 * time.Second, nil
+	}
+	d, err := time.ParseDuration(l.Heartbeat)
+	if err != nil || d < time.Second {
+		return 0, fmt.Errorf("listen.heartbeat %q: must be at least 1s", l.Heartbeat)
+	}
+	return d, nil
+}
+
+// FindDevice returns the device with the given name.
+func (f *File) FindDevice(name string) (*Device, bool) {
+	for i := range f.Devices {
+		if f.Devices[i].Device.Name == name {
+			return &f.Devices[i].Device, true
+		}
+	}
+	return nil, false
 }
 
 // Resolution is the step the run timestamp is rounded down to (default 1m, "0s" = no rounding).

@@ -50,16 +50,21 @@ type Options struct {
 
 // ResolveReaderPath returns the configured path, else iec61850-read next to the agent binary, else $PATH.
 func ResolveReaderPath(configured string) (string, error) {
+	return ResolveHelper("iec61850-read", configured)
+}
+
+// ResolveHelper returns the configured path, else the named program next to the agent binary, else $PATH.
+func ResolveHelper(name, configured string) (string, error) {
 	if configured != "" {
 		return configured, nil
 	}
 	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), "iec61850-read")
+		candidate := filepath.Join(filepath.Dir(exe), name)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate, nil
 		}
 	}
-	return exec.LookPath("iec61850-read")
+	return exec.LookPath(name)
 }
 
 // Read runs the reader once against one device. Exit status 3 (some reads failed) still returns the

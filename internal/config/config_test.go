@@ -88,3 +88,59 @@ func TestExampleConfigIsValid(t *testing.T) {
 		t.Fatalf("configs/example.yml: %v", err)
 	}
 }
+
+const listenYAML = `
+plant: p1
+devices:
+  - device:
+      name: noja
+      host: 192.0.2.10
+      listen:
+        rcb: LD0/LLN0.BR.BRCB_Status
+        allow_rcb_write: true
+        output: events
+storage:
+  outputs:
+    - name: events
+      type: postgres_events
+      postgres_events: {host_env: H, port_env: P, user_env: U, password_env: W, database_env: D, schema: edge, table: e}
+`
+
+func TestListenBlock(t *testing.T) {
+	f, err := Load(write(t, listenYAML))
+	if err != nil {
+		t.Fatalf("listen-only device: %v", err)
+	}
+	d, ok := f.FindDevice("noja")
+	if !ok || d.Listen == nil {
+		t.Fatal("device not found")
+	}
+	if gi, _ := d.Listen.GI(); gi != time.Hour {
+		t.Errorf("default gi_interval = %v", gi)
+	}
+	if hb, _ := d.Listen.HeartbeatInterval(); hb != 30*time.Second {
+		t.Errorf("default heartbeat = %v", hb)
+	}
+	for name, mutate := range map[string]func(string) string{
+		"unbuffered rcb":       func(s string) string { return strings.Replace(s, ".BR.", ".RP.", 1) },
+		"rcb without LD":       func(s string) string { return strings.Replace(s, "LD0/LLN0.BR.BRCB_Status", "BRCB_Status", 1) },
+		"missing output":       func(s string) string { return strings.Replace(s, "output: events", "output: nope", 1) },
+		"output of wrong type": func(s string) string { return strings.Replace(s, "type: postgres_events", "type: postgres_shadow", 1) },
+		"bad gi_interval": func(s string) string {
+			return strings.Replace(s, "allow_rcb_write: true", "allow_rcb_write: true\n        gi_interval: 10ms", 1)
+		},
+		"bad heartbeat": func(s string) string {
+			return strings.Replace(s, "allow_rcb_write: true", "allow_rcb_write: true\n        heartbeat: 0s", 1)
+		},
+		"no groups no listen": func(s string) string {
+			return s[:strings.Index(s, "      listen:")] + "storage:" + strings.SplitN(s, "storage:", 2)[1]
+		},
+		"duplicate output": func(s string) string {
+			return s + "    - name: events\n      type: postgres_events\n      postgres_events: {host_env: H, port_env: P, user_env: U, password_env: W, database_env: D, schema: edge, table: e}\n"
+		},
+	} {
+		if _, err := Load(write(t, mutate(listenYAML))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
