@@ -35,9 +35,6 @@ import (
 	"github.com/atrabilis/relay-events/storage/postgres_events"
 )
 
-// version is set at build time (-ldflags "-X main.version=...").
-var version = "dev"
-
 func main() {
 	configPath := flag.String("configPath", "", "Path to the YAML config file")
 	envPath := flag.String("envPath", "/etc/iec61850-agent/iec61850-agent.env", "Path to the dotenv file with the output credentials")
@@ -50,7 +47,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println(version)
+		printVersion()
 		return
 	}
 	if *configPath == "" {
@@ -105,6 +102,9 @@ func runListen(cfg *config.File, mode, deviceName, envPath, metricsFile string) 
 		if l.ExpectedConfRev != nil {
 			args = append(args, "-c", strconv.FormatInt(*l.ExpectedConfRev, 10))
 		}
+		// Runs this agent's own listener program, resolved like the reader, with
+		// separate arguments and no shell.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.Command(listenPath, args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		err := cmd.Run()
@@ -140,7 +140,7 @@ func runListen(cfg *config.File, mode, deviceName, envPath, metricsFile string) 
 	}
 	defer sink.Close()
 
-	log.Printf("listening to device %q (%s:%d), RCB %s, agent %s", d.Name, d.Host, d.Port, l.RCB, version)
+	log.Printf("listening to device %q (%s:%d), RCB %s, agent %s", d.Name, d.Host, d.Port, l.RCB, agentVersion())
 	src, watchdog, grace := rcblisten.Source(rcblisten.Options{
 		ListenPath: listenPath, Host: d.Host, Port: d.Port, RCB: l.RCB, ConfRev: l.ExpectedConfRev,
 		TimeoutMs: cfg.Reader.TimeoutMs, GIInterval: gi, Heartbeat: hb, Logf: log.Printf,
@@ -220,7 +220,7 @@ func run(cfg *config.File, interrogateOnly bool) int {
 			log.Printf("device %q: %d of %d reads failed; writing what was read", d.Name, snap.Meta.Failures, snap.Meta.Reads)
 			failed = true
 		}
-		for _, row := range payload.Build(d, snap, version) {
+		for _, row := range payload.Build(d, snap, agentVersion()) {
 			if interrogateOnly {
 				out, _ := json.Marshal(map[string]any{
 					"plant": cfg.Plant, "ts": ts, "device_name": d.Name, "series_key": row.Group, "payload": row.Payload,

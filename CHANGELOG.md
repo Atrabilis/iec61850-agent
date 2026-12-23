@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Security:** `toolchain go1.27.5` in `go.mod`. Builds used the `go` line (Go 1.25.0) and carried its
+  standard-library vulnerabilities (crypto/tls, crypto/x509 and others, reported by govulncheck). The `go` line stays
+  as the minimum.
+- CI: `security` workflow on every push and pull request with pinned scanners: gitleaks (new commits), Semgrep
+  `p/default`, Trivy (dependencies, misconfigurations, licenses) and govulncheck, without the libiec61850 submodule.
+  Any finding fails the check, except vulnerabilities without a fixed version (only reported) and permissive licenses.
+- CI: golangci-lint v2.14.0 (default linters plus gofmt, `.golangci.yml`); actions referenced by commit SHA;
+  read-only permissions.
+- `-version` prints `iec61850-agent <version>`, the commit and the Go toolchain (it printed the bare version). The
+  same string is logged by the listener and written as `agent_version`; a plain build reports `dev+<commit>`.
+- The two calls that run the reader and the listener programs are marked for Semgrep (`dangerous-exec-command`)
+  with the reason: they run this agent's own programs, with separate arguments and no shell.
+
 - **Report listener** (`-mode listen`, `-mode listen-check`): new C program `iec61850-listen` (one buffered RCB, JSON
   lines; writes only that RCB's attributes, refuses an RCB enabled by another client) and a Go supervisor that stores
   every reported value in a `postgres_events` table (`sql/events.sql` of relay-events), resumes from the last stored EntryID,
