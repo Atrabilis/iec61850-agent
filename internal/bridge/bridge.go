@@ -86,6 +86,9 @@ func Read(ctx context.Context, o Options) (*Snapshot, error) {
 		defer cancel()
 	}
 
+	// Runs this agent's own reader program (ResolveReaderPath: the configured
+	// path, next to the agent, or $PATH) with separate arguments and no shell.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, o.ReaderPath, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

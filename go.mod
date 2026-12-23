@@ -2,6 +2,8 @@ module github.com/atrabilis/iec61850-agent
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1
