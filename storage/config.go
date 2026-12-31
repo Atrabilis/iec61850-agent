@@ -59,7 +59,7 @@ func (c Config) Find(name string) (OutputConfig, bool) {
 	return OutputConfig{}, false
 }
 
-// Validate checks every output; unknown types are rejected at load time so -checkConfig catches them.
+// Validate checks every output; unknown types are rejected at load time so --check-config catches them.
 func Validate(c Config) error {
 	if len(c.Outputs) == 0 {
 		return fmt.Errorf("storage.outputs is empty")

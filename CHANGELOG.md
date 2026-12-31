@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Options are written in lowercase with dashes, as GNU programs do: `--config` (was `configPath`), `--env-file` (`envPath`), `--check-config` (`checkConfig`), `--read-only` (`interrogateOnly`) and `--metrics-file` (`metricsFile`). The old names still work and print a notice.
 - **Security:** `toolchain go1.27.5` in `go.mod`. Builds used the `go` line (Go 1.25.0) and carried its
   standard-library vulnerabilities (crypto/tls, crypto/x509 and others, reported by govulncheck). The `go` line stays
   as the minimum.

@@ -36,22 +36,22 @@ import (
 )
 
 func main() {
-	configPath := flag.String("configPath", "", "Path to the YAML config file")
-	envPath := flag.String("envPath", "/etc/iec61850-agent/iec61850-agent.env", "Path to the dotenv file with the output credentials")
-	interrogateOnly := flag.Bool("interrogateOnly", false, "Read the devices and print the rows as JSON, without writing to the outputs")
-	checkConfig := flag.Bool("checkConfig", false, "Validate the config file and exit")
+	configPath := flag.String("config", "", "Path to the YAML config file")
+	envPath := flag.String("env-file", "/etc/iec61850-agent/iec61850-agent.env", "Path to the dotenv file with the output credentials")
+	interrogateOnly := flag.Bool("read-only", false, "Read the devices and print the rows as JSON, without writing to the outputs")
+	checkConfig := flag.Bool("check-config", false, "Validate the config file and exit")
 	showVersion := flag.Bool("version", false, "Print the version and exit")
 	mode := flag.String("mode", "poll", "poll, listen or listen-check")
 	deviceName := flag.String("device", "", "Device to listen to (-mode listen and listen-check)")
-	metricsFile := flag.String("metricsFile", "", "Prometheus textfile for the listener metrics (-mode listen)")
-	flag.Parse()
+	metricsFile := flag.String("metrics-file", "", "Prometheus textfile for the listener metrics (-mode listen)")
+	_ = parseOptions(flag.CommandLine, os.Args[1:], os.Stderr) // exits by itself on error
 
 	if *showVersion {
 		printVersion()
 		return
 	}
 	if *configPath == "" {
-		log.Fatal("-configPath is required")
+		log.Fatal("--config is required")
 	}
 	cfg, err := config.Load(*configPath)
 	if err != nil {
