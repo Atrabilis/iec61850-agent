@@ -42,7 +42,7 @@ devices:
       #   output: "local_events"
 
 # Where the rows go. Credentials come from the environment variables named here, loaded from the
-# -envPath dotenv file. The agent does not create tables: see sql/postgres_shadow.sql.
+# --env-file dotenv file. The agent does not create tables: see sql/postgres_shadow.sql.
 storage:
   outputs:
     - name: "local_shadow"

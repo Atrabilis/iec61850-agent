@@ -68,7 +68,7 @@ and logical node (`logical_nodes`). `CO` is rejected: the agent only reads. For 
 Most used functional constraints: `MX` measurements; `ST` states (positions, alarms, protection start and operate,
 counters, `Mod`/`Beh`/`Loc`); `DC` descriptions and nameplates; `CF` data configuration; `SP` setpoints.
 
-## Listening to reports (`-mode listen`)
+## Listening to reports (`--mode listen`)
 
 The supervision, event table and metrics come from [relay-events](https://github.com/Atrabilis/relay-events), shared
 with other protocol agents; this repository adds `iec61850-listen`, the IEC 61850 side.
@@ -84,7 +84,7 @@ Taking an RCB is a write. `iec61850-listen -w` writes, in this order and only on
 sequence number, time stamp, reason, data set, data reference, buffer overflow, EntryID, ConfRev), `TrgOps` (data change,
 quality change, general interrogation), `EntryID` (to resume), `RptEna = true`, and `GI` (general interrogation, at
 the start and every `gi_interval`). On a clean stop it writes `RptEna = false`. **Never** controls (`CO`), settings,
-another RCB or `PurgeBuf`. The YAML must say `allow_rcb_write: true`, otherwise `-mode listen` refuses to start.
+another RCB or `PurgeBuf`. The YAML must say `allow_rcb_write: true`, otherwise `--mode listen` refuses to start.
 
 It **refuses an RCB another client has enabled** (exit 4; the agent retries every few minutes and reports
 `relay_events_channel_busy`), and stops for good (exit 5) when the RCB is not found, is not buffered, its data set cannot
@@ -114,11 +114,11 @@ storage:
 ```
 
 ```bash
-iec61850-agent -configPath recloser.yml -mode listen-check -device recloser   # read-only: 0 ok, 4 busy, 5 mismatch
-iec61850-agent -configPath recloser.yml -mode listen -device recloser -metricsFile /var/lib/node_exporter/textfile_collector/relay_events_recloser.prom
+iec61850-agent --config recloser.yml --mode listen-check --device recloser   # read-only: 0 ok, 4 busy, 5 mismatch
+iec61850-agent --config recloser.yml --mode listen --device recloser --metrics-file /var/lib/node_exporter/textfile_collector/relay_events_recloser.prom
 ```
 
-Run `-mode listen` as a long-running service (systemd `Restart=on-failure`); it exits only on SIGTERM (status 0) or a
+Run `--mode listen` as a long-running service (systemd `Restart=on-failure`); it exits only on SIGTERM (status 0) or a
 configuration mismatch (status 1).
 
 ### What is stored
@@ -141,21 +141,24 @@ its time quality, quality bits, EntryID, sequence number, time of entry, ConfRev
 | Listener silent (no line for 3 heartbeats) | Killed and restarted |
 | Changes of one member within the device's `BufTm` | Two value changes are never merged (the device sends the pending report first); a value change and a quality change can be merged into one row with both reasons and the final value |
 
-Metrics (`-metricsFile`): `relay_events_up`, `_channel_busy`, `_last_exit_status`, `_sessions_total`, `_reports_total`,
+Metrics (`--metrics-file`): `relay_events_up`, `_channel_busy`, `_last_exit_status`, `_sessions_total`, `_reports_total`,
 `_gaps_total`, `_bad_lines_total`, `_unsynced_timestamps_total`, `_reports_without_entry_id`, `_last_report_timestamp_seconds`,
 `_last_heartbeat_timestamp_seconds`.
 
 ## Usage
 
 ```bash
-iec61850-agent -configPath /etc/iec61850-agent/noja.yml            # one run
-iec61850-agent -configPath noja.yml -interrogateOnly                 # read and print the rows, write nothing
-iec61850-agent -configPath noja.yml -checkConfig                     # validate the YAML
+iec61850-agent --config /etc/iec61850-agent/noja.yml   # one run
+iec61850-agent --config noja.yml --read-only   # read and print the rows, write nothing
+iec61850-agent --config noja.yml --check-config   # validate the YAML
 iec61850-read -h 192.0.2.10 -f ST,MX                                  # the reader alone, to inspect a device
 ```
 
-Other options: `-envPath` (dotenv file with the credentials; default `/etc/iec61850-agent/iec61850-agent.env`) and
-`-version`. The agent looks for `iec61850-read` in `reader.path`, then next to its own binary, then in `PATH`. It exits
+The old names of the options (`-configPath`, `-envPath`, `-checkConfig`, `-interrogateOnly` and `-metricsFile`) still
+work and print a notice.
+
+Other options: `--env-file` (dotenv file with the credentials; default `/etc/iec61850-agent/iec61850-agent.env`) and
+`--version`. The agent looks for `iec61850-read` in `reader.path`, then next to its own binary, then in `PATH`. It exits
 with status 1 if any device or output failed.
 
 ## Building
